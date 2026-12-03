@@ -1,9 +1,27 @@
 import torch
-from torch.distributions import Categorical
+from torch.distributions import Categorical, Normal
 import torch.optim as optim
 import torch.nn as nn
+from functions import *
 
 from model import Actor, Critic
+
+class Data:
+    def __init__(self):
+        self.total_steps = 0
+
+        self.ppo_loss = []
+        self.value_loss = []
+        self.ev = []
+        self.entropy = []
+
+    def update(self, steps, p_loss, v_loss, ev, ent):
+        self.total_steps += steps
+        self.ppo_loss.append(p_loss)
+        self.value_loss.append(v_loss)
+        self.ev.append(ev)
+        self.entropy.append(ent)
+
 
 class PPO:
     def __init__(self,
@@ -45,8 +63,11 @@ class PPO:
         self.actor = Actor(obs_dim, act_dim, hidden_dim, num_hidden)
         self.critic = Critic(obs_dim, 1, hidden_dim, num_hidden)
 
+
         self.policy_optim = optim.Adam(self.actor.parameters(), lr=self.policy_lr, eps=1e-5)
         self.value_optim = optim.Adam(self.critic.parameters(), lr=self.value_lr, eps=1e-5)
+
+        self.data = Data()
 
     def gae(self, buffer):
 
@@ -69,43 +90,51 @@ class PPO:
         returns = advantages + buffer.values
         return advantages, returns
 
+
+
     def update(self, advantage, returns, buffer):
-        rollout_steps, obs_dim, n_envs = buffer.steps, self.obs_dim, buffer.n_envs
+        rollout_steps, obs_dim, n_envs, act_space = buffer.steps, self.obs_dim, buffer.n_envs, buffer.act_space
+
+        # 0: // Metrics //
+        p_loss_sum, v_loss_sum, entropy_sum = 0, 0, 0
+        n_batches = 0
 
         # 1: // Batch Processing //
         states = buffer.states.reshape(rollout_steps * n_envs, obs_dim)
-        actions = buffer.actions.reshape(rollout_steps * n_envs)
+        actions = buffer.actions.reshape(rollout_steps * n_envs, act_space)
         old_log_probs = buffer.log_probs.reshape(rollout_steps * n_envs)
         advantages = advantage.reshape(rollout_steps * n_envs)
         returns = returns.reshape(rollout_steps * n_envs)
 
         # redundant but maybe needed for tracking
-        values = buffer.values.reshape(rollout_steps * n_envs)
-        rewards = buffer.rewards.reshape(rollout_steps * n_envs)
+        #values = buffer.values.reshape(rollout_steps * n_envs)
+        #rewards = buffer.rewards.reshape(rollout_steps * n_envs)
 
         # 2: // Minibatching //
-        indices = torch.randperm(self.minibatch)
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+        batch_size = rollout_steps * n_envs
 
         # 3: // Training Loop //
         for epoch in range(self.epochs):
+            indices = torch.randperm(batch_size)
 
-
-            for start in range(0, rollout_steps, self.minibatch):
+            for start in range(0, batch_size, self.minibatch):
                 end = start + self.minibatch
                 mb_idx = indices[start:end]
 
                 batch_states = states[mb_idx]
                 batch_actions = actions[mb_idx]
                 batch_old_log = old_log_probs[mb_idx]
-                batch_adv = advantage[mb_idx]
+                batch_adv = advantages[mb_idx]
                 batch_returns = returns[mb_idx]
 
                 # // New Policy and Value Outputs //
-                out = self.actor.policy(batch_states)
-                dist = Categorical(logits=out)
+                mean = self.actor.policy(batch_states)
+                std = self.actor.log_std.clamp(-2, 2).exp().expand_as(mean)
+                dist = Normal(mean, std)
 
-                new_log = dist.log_prob(batch_actions)
-                entropy = dist.entropy().mean()
+                new_log = dist.log_prob(batch_actions).sum(-1)
+                entropy = dist.entropy().sum(dim=-1).mean()
 
                 values = self.critic.value(batch_states).squeeze(-1)
 
@@ -122,8 +151,28 @@ class PPO:
 
                 total_loss.backward()
 
-                torch.nn.utils.clip_grad_norm_(self.policy_net.parameters(), 0.5)
-                torch.nn.utils.clip_grad_norm_(self.value_net.parameters(), 0.5)
+                torch.nn.utils.clip_grad_norm_(self.actor.parameters(), 0.5)
+                torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 0.5)
 
                 self.policy_optim.step()
                 self.value_optim.step()
+
+                # // Save metrics //
+                p_loss_sum += policy_loss.item()
+                v_loss_sum += value_loss.item()
+                entropy_sum += entropy.item()
+
+                n_batches += 1
+
+        # // Calculate metric averages and save //
+        with torch.inference_mode():
+            predicted_values = self.critic.get_value(states)
+        explained_var = ev(predicted_values, returns)
+
+        self.data.update(
+            steps=rollout_steps * n_envs,
+            p_loss=p_loss_sum / n_batches,
+            v_loss=v_loss_sum / n_batches,
+            ent=entropy_sum / n_batches,
+            ev=explained_var
+        )

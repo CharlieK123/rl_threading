@@ -7,29 +7,48 @@ import torch.nn as nn
 import multiprocessing as mp
 from multi_envs import run
 from ppo_implimentation import PPO
+import time
 
-class GlobalRolloutBuffer:
-    def __init__(self, steps, obs_dim, n_envs):
-        self.states = torch.zeros((steps+1, n_envs, obs_dim), dtype=torch.float32)  # to accommodate last state
-        self.values = torch.zeros((steps+1, n_envs), dtype=torch.float32)
+class EpisodeTracker:
+    def __init__(self, n_envs, alpha=0.02):
+        self.episode_rewards = torch.zeros(n_envs)
+        self.ema = None
+        self.alpha = alpha
+        self.completed_episodes = 0
 
-        self.rewards = torch.zeros((steps, n_envs), dtype=torch.float32)
-        self.actions = torch.zeros((steps, n_envs), dtype=torch.int64)
-        self.log_probs = torch.zeros((steps, n_envs), dtype=torch.float32)
+    def ema_from_buffer(self, buffer):
+        for t in range(buffer.steps):
+            self.episode_rewards += buffer.rewards[t]
 
-        self.done = torch.zeros((steps, n_envs), dtype=torch.int8)  # -1 truncated, 1 terminated, 0 neither, 2 both
+            for j in range(buffer.n_envs):
+                if buffer.done[t, j] != 0:
+                    episode_return = self.episode_rewards[j].item()
+
+                    if self.ema is None:
+                        self.ema = episode_return
+                    else:
+                        self.ema = (
+                                (1 - self.alpha) * self.ema
+                                + self.alpha * episode_return
+                        )
+
+                    self.completed_episodes += 1
+                    self.episode_rewards[j] = 0
 
 
 # // ENV PARAMS //
 SEED = 67
+
+UPDATES = 60
 ROLLOUT_STEPS = 500
-N_ENVS = 6
-ACT_SPACE = 2
-OBS_DIM = 4
+N_ENVS = 8
+
+OBS_DIM = 24
+ACTION_DIM = 4
 
 # // MODEL PARAMS //
 HIDDEN_DIM = 128
-HIDDEN_LAYERS = 3
+HIDDEN_LAYERS = 2
 
 # // PPO PARAMS
 GAMMA = 0.99
@@ -38,8 +57,8 @@ EPSILON = 0.2
 ENTROPY_COEF = 0.01
 VALUE_COEF = 0.5
 PPO_EPOCHS = 5
-POLICY_LR = 3e-4
-VALUE_LR = 3e-4
+POLICY_LR = 1e-4
+VALUE_LR = 1e-4
 MINIBATCH = 64
 
 
@@ -47,7 +66,7 @@ if __name__ == '__main__':
 
     agent = PPO(
         obs_dim=OBS_DIM,
-        act_dim=ACT_SPACE,
+        act_dim=ACTION_DIM,
         hidden_dim=HIDDEN_DIM,
         num_hidden=HIDDEN_LAYERS,
         gamma=GAMMA,
@@ -59,18 +78,35 @@ if __name__ == '__main__':
         policy_lr=POLICY_LR,
         value_lr=VALUE_LR,
         minibatch=MINIBATCH,
+        discrete=False
     )
 
-    buffer = run(agent.actor, agent.critic)
-    advantage, returns = agent.gae(buffer)
-    print(advantage.shape, returns.shape)
+    start, i = time.time(), 0
+    tracker = EpisodeTracker(N_ENVS, alpha=0.02)
+
+    while i < UPDATES:
+        start_time = time.perf_counter()
+        # run multiprocess rollout
+        buffer = run(agent.actor, agent.critic, ROLLOUT_STEPS, N_ENVS, ACTION_DIM, OBS_DIM)
+
+        # Update episode statistics
+        tracker.episode_rewards.zero_()
+        tracker.ema_from_buffer(buffer)
+
+        # PPO update
+        advantage, returns = agent.gae(buffer)
+        agent.update(advantage, returns, buffer)
+
+        elapsed_time = time.perf_counter() - start_time
+        print(f'// Update {i}, Timesteps Completed: {agent.data.total_steps} //')
+        print(f'EMA: {tracker.ema}, policy loss: {agent.data.ppo_loss[-1]}, value loss: {agent.data.value_loss[-1]}')
+        print(f'Explained Var: {agent.data.ev[-1]}, Entropy: {agent.data.entropy[-1]}')
+        print(f'Steps Per Second: {(ROLLOUT_STEPS * N_ENVS) / elapsed_time}\n')
+
+        i += 1
 
 
-    for name, tensor in vars(buffer).items():
-        print(f"{name}: {tensor.shape}")
 
-    print("Rewards:", buffer.rewards.min(), buffer.rewards.max())
-    print("Actions:", torch.unique(buffer.actions))
-    print("Done flags:", torch.unique(buffer.done, return_counts=True))
-    print("NaN values:", torch.isnan(buffer.values).any())
+
+
 

@@ -1,3 +1,4 @@
+import time
 
 import gymnasium as gym
 import torch
@@ -5,19 +6,16 @@ import multiprocessing as mp
 import numpy as np
 
 SEED = 67
-ROLLOUT_STEPS = 10
-N_ENVS = 6
-ACT_SPACE = 2
-OBS_DIM = 4
+
 
 class GlobalRolloutBuffer:
-    def __init__(self, steps, obs_dim, n_envs):
+    def __init__(self, steps, obs_dim, n_envs, act_space):
         self.states = torch.zeros((steps, n_envs, obs_dim), dtype=torch.float32)
         self.next_states = torch.zeros((steps, n_envs, obs_dim), dtype=torch.float32)
         self.values = torch.zeros((steps, n_envs), dtype=torch.float32)
 
         self.rewards = torch.zeros((steps, n_envs), dtype=torch.float32)
-        self.actions = torch.zeros((steps, n_envs), dtype=torch.int64)
+        self.actions = torch.zeros((steps, n_envs, act_space), dtype=torch.float32)
         self.log_probs = torch.zeros((steps, n_envs), dtype=torch.float32)
 
         self.done = torch.zeros((steps, n_envs), dtype=torch.int8)  # -1 truncated, 1 terminated, 0 neither, 2 both
@@ -25,6 +23,7 @@ class GlobalRolloutBuffer:
         self.steps = steps
         self.dim = obs_dim
         self.n_envs = n_envs
+        self.act_space = act_space
 
     def add(self, step, s, n, v, r, a, l, d):
         self.states[step]= s
@@ -51,8 +50,18 @@ def run_parallel_rollout(conn, num_env):
     a None action, leading this subprocess to halt and close itself
 
     """
-    env = gym.make("CartPole-v1")
+    env = gym.make("BipedalWalker-v3")
     obs, _ = env.reset(seed=SEED+num_env)
+    def define_done(term, trunc):
+        if term and trunc:
+            done = 2
+        elif term and not trunc:
+            done = 1
+        elif not term and trunc:
+            done = -1
+        else:
+            done = 0
+        return done  # #
 
     conn.send(obs)
 
@@ -65,17 +74,6 @@ def run_parallel_rollout(conn, num_env):
         next_obs, reward, terminated, truncated, _ = env.step(action)
 
         # -1 truncated, 1 terminated, 0 neither, 2 both
-        def define_done(term, trunc):
-            if term and trunc:
-                done = 2
-            elif term and not trunc:
-                done = 1
-            elif not term and trunc:
-                done = -1
-            else:
-                done = 0
-            return done  #   #
-
         done = define_done(terminated, truncated)
 
 
@@ -91,7 +89,7 @@ def run_parallel_rollout(conn, num_env):
     env.close()
     conn.close()
 
-def build_processes():
+def build_processes(rollout_steps, n_envs):
     """
 
     :return: connections is a list of the conn objects used to communicate between the main process
@@ -102,7 +100,7 @@ def build_processes():
     connections = []
     processes = []
 
-    for i in range(N_ENVS):
+    for i in range(n_envs):
         main_conn, process_conn = mp.Pipe()
 
         process = mp.Process(
@@ -119,7 +117,7 @@ def build_processes():
     return connections, processes
 
 
-def run_processes(connections, actor, critic):
+def run_processes(connections, actor, critic, rollout_steps, n_envs, act_space, obs_dim):
     """
 
     :param connections: list of conn objs
@@ -131,7 +129,9 @@ def run_processes(connections, actor, critic):
     get the actions, log_probs and predicted values sends the necessary data to the rollout workers
     and saves their results in the GlobalRolloutBuffer object which saves the data
     """
-    buffer = GlobalRolloutBuffer(ROLLOUT_STEPS, OBS_DIM, N_ENVS)
+
+
+    buffer = GlobalRolloutBuffer(rollout_steps, obs_dim, n_envs, act_space)
 
     # initialise the starting states for all processes
     states_t = torch.stack([
@@ -140,14 +140,14 @@ def run_processes(connections, actor, critic):
     ])
 
     with torch.inference_mode():
-        for i in range(ROLLOUT_STEPS):
+        for i in range(rollout_steps):
             # compute agent actions, log_probs and critic values
-            actions_t, log_probs_t = actor.get_action(states_t)
+            actions_t, log_probs_t = actor.get_cont_action(states_t)
             pred_values_t = critic.get_value(states_t)
 
             # send actions to envs to rollout
             for j, conn in enumerate(connections):
-                conn.send(actions_t[j].item())
+                conn.send(actions_t[j].clamp(-1, 1).cpu().numpy())
 
             # envs send new states (n_envs, 4)
             trajectories = [conn.recv() for conn in connections]
@@ -180,11 +180,11 @@ def run_processes(connections, actor, critic):
     return buffer
 
 
-def run(actor, critic):
-    connections, processes = build_processes()
+def run(actor, critic, rollout_steps, n_envs, act_space, obs_dim):
+    connections, processes = build_processes(rollout_steps, n_envs)
 
     try:
-        buffer = run_processes(connections, actor, critic)
+        buffer = run_processes(connections, actor, critic, rollout_steps, n_envs, act_space, obs_dim)
 
     finally:
         for conn in connections:  # Shut down the workers

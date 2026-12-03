@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import math
-from torch.distributions import Categorical
+from torch.distributions import Categorical, Normal
 
 class FFN(nn.Module):
     def __init__(self, in_dim, out_dim, hidden_dim, num_hidden, actor=True, gain=math.sqrt(2)):
@@ -42,10 +42,11 @@ class FFN(nn.Module):
 
 
 class Actor(nn.Module):
-    def __init__(self, in_dim, out_dim, hidden_dim, num_hidden):
+    def __init__(self, in_dim, out_dim, hidden_dim, num_hidden, continuous=True):
         super().__init__()
 
         self.policy = FFN(in_dim, out_dim, hidden_dim, num_hidden, actor=True)
+        if continuous: self.log_std = nn.Parameter(torch.full((out_dim,), -1.0))
 
     def get_action(self, state):
         logits = self.policy(state)
@@ -56,6 +57,15 @@ class Actor(nn.Module):
 
         return action, log_prob  # return action tensor and respective log prob
 
+    def get_cont_action(self, state):
+        mean = self.policy(state)
+        std = self.log_std.clamp(-2, 2).exp().expand_as(mean)
+        dist = Normal(mean, std)
+
+        action = dist.rsample()
+        log_prob = dist.log_prob(action).sum(-1)
+
+        return action, log_prob
 
 class Critic(nn.Module):
     def __init__(self, in_dim, out_dim, hidden_dim, num_hidden):
