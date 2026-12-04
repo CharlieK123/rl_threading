@@ -39,7 +39,7 @@ class EpisodeTracker:
 # // ENV PARAMS //
 SEED = 67
 
-UPDATES = 600
+UPDATES = 1000
 ROLLOUT_STEPS = 500
 N_ENVS = 8
 
@@ -63,6 +63,7 @@ MINIBATCH = 64
 
 
 if __name__ == '__main__':
+    torch.set_num_threads(1)
 
     agent = PPO(
         obs_dim=OBS_DIM,
