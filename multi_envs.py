@@ -26,15 +26,18 @@ class GlobalRolloutBuffer:
         self.act_space = act_space
 
     def add(self, step, s, n, v, r, a, l, d):
-        self.states[step]= s
+        self.states[step] = s
         self.next_states[step] = n
-        self.values[step]= v
-        self.rewards[step]= r
+        self.values[step] = v
+        self.rewards[step] = r
         self.actions[step] = a
         self.log_probs[step] = l
         self.done[step] = d
 
 
+
+class ParallelRollout:
+    def __init__(self):
 
 
 def run_parallel_rollout(conn, num_env):
@@ -51,7 +54,8 @@ def run_parallel_rollout(conn, num_env):
 
     """
     env = gym.make("BipedalWalker-v3")
-    obs, _ = env.reset(seed=SEED+num_env)
+    obs, _ = env.reset(seed=SEED + num_env)
+
     def define_done(term, trunc):
         if term and trunc:
             done = 2
@@ -66,7 +70,7 @@ def run_parallel_rollout(conn, num_env):
     conn.send(obs)
 
     while True:
-        action = conn.recv()   # wait for action to be computed and sent via main process
+        action = conn.recv()  # wait for action to be computed and sent via main process
 
         if action is None:  # rollout limit reached
             break
@@ -75,7 +79,6 @@ def run_parallel_rollout(conn, num_env):
 
         # -1 truncated, 1 terminated, 0 neither, 2 both
         done = define_done(terminated, truncated)
-
 
         if terminated or truncated:  #
             obs, info = env.reset()
@@ -88,6 +91,7 @@ def run_parallel_rollout(conn, num_env):
 
     env.close()
     conn.close()
+
 
 def build_processes(rollout_steps, n_envs):
     """
@@ -129,7 +133,6 @@ def run_processes(connections, actor, critic, rollout_steps, n_envs, act_space, 
     get the actions, log_probs and predicted values sends the necessary data to the rollout workers
     and saves their results in the GlobalRolloutBuffer object which saves the data
     """
-
 
     buffer = GlobalRolloutBuffer(rollout_steps, obs_dim, n_envs, act_space)
 
@@ -174,8 +177,6 @@ def run_processes(connections, actor, critic, rollout_steps, n_envs, act_space, 
                 torch.as_tensor(result[0], dtype=torch.float32)
                 for result in trajectories
             ])
-
-
 
     return buffer
 

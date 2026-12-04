@@ -5,7 +5,7 @@ from model import FFN
 import torch
 import torch.nn as nn
 import multiprocessing as mp
-from multi_envs import run
+from improved_multi_envs import ParallelRollout
 from ppo_implimentation import PPO
 import time
 
@@ -39,7 +39,7 @@ class EpisodeTracker:
 # // ENV PARAMS //
 SEED = 67
 
-UPDATES = 60
+UPDATES = 600
 ROLLOUT_STEPS = 500
 N_ENVS = 8
 
@@ -84,26 +84,39 @@ if __name__ == '__main__':
     start, i = time.time(), 0
     tracker = EpisodeTracker(N_ENVS, alpha=0.02)
 
-    while i < UPDATES:
-        start_time = time.perf_counter()
-        # run multiprocess rollout
-        buffer = run(agent.actor, agent.critic, ROLLOUT_STEPS, N_ENVS, ACTION_DIM, OBS_DIM)
+    mp.freeze_support()
 
-        # Update episode statistics
-        tracker.episode_rewards.zero_()
-        tracker.ema_from_buffer(buffer)
+    rollout = ParallelRollout(N_ENVS, OBS_DIM, ACTION_DIM)
 
-        # PPO update
-        advantage, returns = agent.gae(buffer)
-        agent.update(advantage, returns, buffer)
+    try:
+        i = 0
 
-        elapsed_time = time.perf_counter() - start_time
-        print(f'// Update {i}, Timesteps Completed: {agent.data.total_steps} //')
-        print(f'EMA: {tracker.ema}, policy loss: {agent.data.ppo_loss[-1]}, value loss: {agent.data.value_loss[-1]}')
-        print(f'Explained Var: {agent.data.ev[-1]}, Entropy: {agent.data.entropy[-1]}')
-        print(f'Steps Per Second: {(ROLLOUT_STEPS * N_ENVS) / elapsed_time}\n')
+        while i < UPDATES:
+            start_time = time.perf_counter()
 
-        i += 1
+            buffer = rollout.run(
+                agent.actor,
+                agent.critic,
+                ROLLOUT_STEPS,
+            )
+
+            #tracker.episode_rewards.zero_()
+            tracker.ema_from_buffer(buffer)
+
+            advantage, returns = agent.gae(buffer)
+            agent.update(advantage, returns, buffer)
+
+            elapsed_time = time.perf_counter() - start_time
+
+            print(f"// Update {i}, Timesteps Completed: {agent.data.total_steps} //")
+            print(f"EMA: {tracker.ema}, policy loss: {agent.data.ppo_loss[-1]}, value loss: {agent.data.value_loss[-1]}")
+            print(f"Explained Var: {agent.data.ev[-1]}, Entropy: {agent.data.entropy[-1]}")
+            print(f"Steps Per Second: {(ROLLOUT_STEPS * N_ENVS) / elapsed_time}\n")
+
+            i += 1
+
+    finally:
+        rollout.close()
 
 
 
