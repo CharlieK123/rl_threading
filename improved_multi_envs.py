@@ -136,7 +136,7 @@ def run_parallel_rollout(
         raw_buffers, n_envs, obs_dim, act_dim
     )
 
-    env = gym.make("BipedalWalker-v3")
+    env = gym.make("LunarLander-v3", continuous=True)
     obs, _ = env.reset(seed=SEED + worker_id)
 
     # add initial obs to
@@ -165,6 +165,7 @@ def run_parallel_rollout(
             action = shared['actions'][worker_id]
 
             next_obs, reward, terminated, truncated, _ = env.step(action)
+
 
             # -1 truncated, 1 terminated, 0 neither, 2 both
             done = define_done(terminated, truncated)
