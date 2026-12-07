@@ -246,7 +246,7 @@ def run_processes(shared, start_sems, done_sems, actor, critic, rollout_steps, n
             values_t = critic.get_value(states_t)
 
             # save the actions
-            shared_actions.copy_(actions_t.clamp(-1, 1))
+            shared_actions.copy_(torch.tanh(actions_t))
 
             # Start all workers
             for sem in start_sems:

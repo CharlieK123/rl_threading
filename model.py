@@ -62,10 +62,15 @@ class Actor(nn.Module):
         std = self.log_std.clamp(-2, 2).exp().expand_as(mean)
         dist = Normal(mean, std)
 
-        action = dist.rsample()
-        log_prob = dist.log_prob(action).sum(-1)
+        raw_action = dist.rsample()
+        squashed = torch.tanh(raw_action)
 
-        return action, log_prob
+        log_prob = dist.log_prob(raw_action).sum(-1)
+        log_prob -= torch.log(
+            1 - squashed.pow(2) + 1e-6
+        ).sum(-1)
+
+        return raw_action, log_prob
 
 class Critic(nn.Module):
     def __init__(self, in_dim, out_dim, hidden_dim, num_hidden):

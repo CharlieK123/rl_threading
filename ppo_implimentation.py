@@ -138,7 +138,13 @@ class PPO:
                 std = self.actor.log_std.clamp(-2, 2).exp().expand_as(mean)
                 dist = Normal(mean, std)
 
+                squashed_actions = torch.tanh(batch_actions)
+
                 new_log = dist.log_prob(batch_actions).sum(-1)
+                new_log -= torch.log(
+                    1 - squashed_actions.pow(2) + 1e-6
+                ).sum(-1)
+
                 entropy = dist.entropy().sum(dim=-1).mean()
 
                 values = self.critic.value(batch_states).squeeze(-1)
