@@ -8,6 +8,7 @@ import multiprocessing as mp
 from improved_multi_envs import ParallelRollout
 from ppo_implimentation import PPO
 import time
+from functions import *
 
 class EpisodeTracker:
     def __init__(self, n_envs, alpha=0.02):
@@ -40,11 +41,11 @@ class EpisodeTracker:
 SEED = 67
 
 UPDATES = 1000
-ROLLOUT_STEPS = 1
+ROLLOUT_STEPS = 500
 N_ENVS = 8
 
-OBS_DIM = 8
-ACTION_DIM = 2
+OBS_DIM = 24
+ACTION_DIM = 4
 
 # // MODEL PARAMS //
 HIDDEN_DIM = 128
@@ -54,16 +55,20 @@ HIDDEN_LAYERS = 2
 GAMMA = 0.99
 LMBDA = 0.95
 EPSILON = 0.2
-ENTROPY_COEF = 0.005
 VALUE_COEF = 0.5
-PPO_EPOCHS = 3
-POLICY_LR = 1e-4
-VALUE_LR = 1e-4
-MINIBATCH = 256
+PPO_EPOCHS = 5
+POLICY_LR = (1e-4, 1e-4)
+VALUE_LR = (1e-4, 1e-4)
+ENTROPY_COEF = (0.01, 0.001)
+MINIBATCH = 64
 
 
 if __name__ == '__main__':
     torch.set_num_threads(1)
+
+    policy_lr = LinearDecay(*POLICY_LR, UPDATES)
+    value_lr = LinearDecay(*VALUE_LR, UPDATES)
+    ent_coef = LinearDecay(*ENTROPY_COEF, UPDATES)
 
     agent = PPO(
         obs_dim=OBS_DIM,
@@ -73,13 +78,13 @@ if __name__ == '__main__':
         gamma=GAMMA,
         lmbda=LMBDA,
         eps=EPSILON,
-        ent_coef=ENTROPY_COEF,
+        ent_coef=ent_coef.value,
         value_coef=VALUE_COEF,
         epochs=PPO_EPOCHS,
-        policy_lr=POLICY_LR,
-        value_lr=VALUE_LR,
+        policy_lr=policy_lr.value,
+        value_lr=value_lr.value,
         minibatch=MINIBATCH,
-        discrete=False
+        discrete=False,
     )
 
     start, i = time.time(), 0
@@ -87,7 +92,7 @@ if __name__ == '__main__':
 
     mp.freeze_support()
 
-    rollout = ParallelRollout(N_ENVS, OBS_DIM, ACTION_DIM)
+    rollout = ParallelRollout(N_ENVS, OBS_DIM, ACTION_DIM, obs_norm=True)
 
     try:
         i = 0
@@ -107,12 +112,19 @@ if __name__ == '__main__':
             advantage, returns = agent.gae(buffer)
             agent.update(advantage, returns, buffer)
 
+            policy_lr.step()
+            value_lr.step()
+            ent_coef.step()
+            agent.adjust_coefficients(policy_lr.value, value_lr.value, ent_coef.value)
+
             elapsed_time = time.perf_counter() - start_time
 
-            print(f"// Update {i}, Timesteps Completed: {agent.data.total_steps} //")
-            print(f"EMA: {tracker.ema}, policy loss: {agent.data.ppo_loss[-1]}, value loss: {agent.data.value_loss[-1]}")
-            print(f"Explained Var: {agent.data.ev[-1]}, Entropy: {agent.data.entropy[-1]}")
-            print(f"Steps Per Second: {(ROLLOUT_STEPS * N_ENVS) / elapsed_time}\n")
+            if i % 10 == 0:
+                print(f"// Update {i}, Timesteps Completed: {agent.data.total_steps} //")
+                print(f"EMA: {tracker.ema}, policy loss: {agent.data.ppo_loss[-1]}, value loss: {agent.data.value_loss[-1]}")
+                print(f"Explained Var: {agent.data.ev[-1]}, Entropy: {agent.data.entropy[-1]}")
+                print(f'Agent std vector: {agent.actor.log_std.detach().clamp(-2, 2).exp().detach()}')
+                print(f"Steps Per Second: {(ROLLOUT_STEPS * N_ENVS) / elapsed_time}\n")
 
             i += 1
 

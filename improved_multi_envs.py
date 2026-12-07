@@ -4,6 +4,7 @@ import gymnasium as gym
 import torch
 import multiprocessing as mp
 import numpy as np
+from functions import ObsNorm
 
 SEED = 67
 
@@ -37,10 +38,11 @@ class GlobalRolloutBuffer:
 
 
 class ParallelRollout:
-    def __init__(self, n_envs, obs_dim, act_dim):
+    def __init__(self, n_envs, obs_dim, act_dim, obs_norm=False):
         self.n_envs = n_envs
         self.obs_dim = obs_dim
         self.act_dim = act_dim
+        self.obs_norm = ObsNorm(obs_dim) if obs_norm else False
 
         self.processes, self.shared, self.start_sems, self.done_sems, self.shutdown = build_processes(n_envs, obs_dim, act_dim)
 
@@ -55,6 +57,7 @@ class ParallelRollout:
             self.n_envs,
             self.act_dim,
             self.obs_dim,
+            self.obs_norm
         )
 
     def close(self):
@@ -136,7 +139,7 @@ def run_parallel_rollout(
         raw_buffers, n_envs, obs_dim, act_dim
     )
 
-    env = gym.make("LunarLander-v3", continuous=True)
+    env = gym.make("BipedalWalker-v3")
     obs, _ = env.reset(seed=SEED + worker_id)
 
     # add initial obs to
@@ -220,7 +223,7 @@ def build_processes(n_envs, obs_dim, act_dim):
 
 
 
-def run_processes(shared, start_sems, done_sems, actor, critic, rollout_steps, n_envs, act_dim, obs_dim):
+def run_processes(shared, start_sems, done_sems, actor, critic, rollout_steps, n_envs, act_dim, obs_dim, obs_norm=False):
     # initialise buffer for trajectory storage
     buffer = GlobalRolloutBuffer(rollout_steps, obs_dim, n_envs, act_dim)
 
@@ -236,6 +239,9 @@ def run_processes(shared, start_sems, done_sems, actor, critic, rollout_steps, n
         for t in range(rollout_steps):
 
             states_t = obs.clone()
+            if obs_norm:
+                states_t = obs_norm.apply(states_t)
+
             actions_t, log_probs_t = actor.get_cont_action(states_t)
             values_t = critic.get_value(states_t)
 
@@ -250,11 +256,17 @@ def run_processes(shared, start_sems, done_sems, actor, critic, rollout_steps, n
             for sem in done_sems:
                 sem.acquire()
 
+            next_states_t = (
+                obs_norm.normalise(next_obs)
+                if obs_norm is not False
+                else next_obs
+            )
+
             # add all the data to the rollout buffer
             buffer.add(
                 t,
                 states_t,
-                next_obs,
+                next_states_t,
                 values_t,
                 rewards,
                 actions_t,

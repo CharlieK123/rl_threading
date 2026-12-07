@@ -39,9 +39,7 @@ class PPO:
             value_lr,
             minibatch,
             discrete=True,
-            decay_actor_lr=False,
-            decay_critic_lr=False,
-            decay_ent=False,
+            dynamic_lrs=(False, False),
             kl_target=None):
 
         self.gamma = gamma
@@ -52,9 +50,6 @@ class PPO:
         self.epochs = epochs
         self.minibatch = minibatch
         self.discrete = discrete
-        self.decay_actor_lr = decay_actor_lr
-        self.decay_critic_lr = decay_critic_lr
-        self.decay_ent = decay_ent
         self.policy_lr = policy_lr
         self.value_lr = value_lr
         self.kl_target = kl_target
@@ -68,6 +63,16 @@ class PPO:
         self.value_optim = optim.Adam(self.critic.parameters(), lr=self.value_lr, eps=1e-5)
 
         self.data = Data()
+
+    def adjust_coefficients(self, new_p_lr, new_v_lr, new_e_coef):
+        for group in self.policy_optim.param_groups:
+            group["lr"] = new_p_lr
+
+        for group in self.value_optim.param_groups:
+            group["lr"] = new_v_lr
+
+        self.ent_coef = new_e_coef
+
 
     def gae(self, buffer):
 
